@@ -56,7 +56,9 @@ export async function gumroadRequest(method, path, body, attempt = 0) {
   }
   if (!res.ok || json?.success === false) {
     const detail = json?.message || text.slice(0, 300)
-    throw Object.assign(new Error(`Gumroad ${method} ${path}: ${res.status} ${detail}`), { status: res.status === 404 ? 404 : 502 })
+    // Gumroad answers "The sale was not found." with HTTP 200 and success: false.
+    const missing = res.status === 404 || /not found/i.test(String(json?.message || ''))
+    throw Object.assign(new Error(`Gumroad ${method} ${path}: ${res.status} ${detail}`), { status: missing ? 404 : 502 })
   }
   return json
 }
@@ -118,7 +120,8 @@ export async function gumroadItemId({ productId, permalink } = {}) {
  * the `pid` URL parameter, or is the sale already recorded on the order.
  */
 export async function findGumroadSaleFor(payment) {
-  if (payment.external_id) {
+  // A pending order holds its own id as a placeholder until a sale arrives.
+  if (payment.external_id && payment.external_id !== payment.id) {
     const known = await getGumroadSale(payment.external_id).catch((err) => (err.status === 404 ? null : Promise.reject(err)))
     if (known) return known
   }
