@@ -123,7 +123,8 @@ test('Gumroad: discounted checkout link with a single-use code, signed pings gra
     assert.equal(await owns('ai-productivity-master'), false)
 
     // the signed sale opens the course, once, however often it is delivered
-    const fields = { product_permalink: 'ai-productivity-master', email, 'url_params[pid]': order.paymentId, offer_code: code.name }
+    // Gumroad names the product by its own short permalink and id, not our custom permalink.
+    const fields = { product_id: 'g_course', product_permalink: 'kpqwze', email, 'url_params[pid]': order.paymentId, offer_code: code.name }
     assert.equal((await sell('s1', fields)).status, 200)
     assert.equal((await sell('s1', fields)).status, 200)
     assert.equal(await owns('ai-productivity-master'), true)
@@ -145,7 +146,7 @@ test('Gumroad: discounted checkout link with a single-use code, signed pings gra
     const storeOrder = await fetch(`${base}/api/payments/gumroad/marketplace`, { method: 'POST', headers: auth, body: JSON.stringify({ productId: 'mp-voice-beauty-salon', licenseTier: 'client' }) }).then((r) => r.json())
     assert.ok(storeOrder.checkoutUrl, JSON.stringify(storeOrder))
     assert.equal(new URL(storeOrder.checkoutUrl).searchParams.get('option'), 'Client')
-    assert.equal((await sell('s2', { product_permalink: 'mp-voice-beauty-salon', email, 'url_params[pid]': storeOrder.paymentId, 'variants[License]': 'Agency' })).status, 200)
+    assert.equal((await sell('s2', { product_id: 'g_store', product_permalink: 'https://insider.gumroad.com/l/mlvut', email, 'url_params[pid]': storeOrder.paymentId, 'variants[License]': 'Agency' })).status, 200)
     const ent = await db.get("SELECT * FROM entitlements WHERE user_id = ? AND product_id = 'mp-voice-beauty-salon' AND status = 'active'", [user.id])
     assert.ok(ent)
     assert.equal(ent.license_tier, 'agency')
@@ -156,7 +157,7 @@ test('Gumroad: discounted checkout link with a single-use code, signed pings gra
     for (const id of pack.courseIds) assert.equal(await owns(id), true)
 
     // a stranger's storefront sale is kept, unclaimed, and grants nothing
-    assert.equal((await sell('s4', { product_permalink: 'ai-productivity-master', email: 'nobody@example.com' })).status, 200)
+    assert.equal((await sell('s4', { product_id: 'g_course', product_permalink: 'kpqwze', email: 'nobody@example.com' })).status, 200)
     assert.equal((await db.get("SELECT status FROM payments WHERE external_id = 's4'")).status, 'unclaimed')
 
     // refunds take it back

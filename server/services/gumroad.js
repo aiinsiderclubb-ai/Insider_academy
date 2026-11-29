@@ -95,6 +95,24 @@ export async function gumroadProductFor(itemId) {
   return product
 }
 
+/**
+ * Our item id for the product a ping or sale names. Gumroad reports its own
+ * short permalink there ("kpqwze"), not the custom one we set, so the product
+ * is found by its Gumroad id, then by either permalink.
+ */
+export async function gumroadItemId({ productId, permalink } = {}) {
+  const code = String(permalink || '').replace(/\/+$/, '').split('/').pop()
+  const find = (map) => {
+    for (const [itemId, product] of map) if (productId && product.id === productId) return itemId
+    if (code && map.has(code)) return code
+    for (const [itemId, product] of map) {
+      if (code && String(product.short_url || '').replace(/\/+$/, '').endsWith(`/${code}`)) return itemId
+    }
+    return null
+  }
+  return find(await gumroadProducts()) || find(await gumroadProducts({ fresh: true }))
+}
+
 export function resetGumroadCache() {
   productCache = { at: 0, map: new Map() }
 }

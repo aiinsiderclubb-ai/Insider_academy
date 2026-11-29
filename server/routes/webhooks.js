@@ -3,7 +3,7 @@ import { getDb } from '../db.js'
 import { constructWebhookEvent } from '../services/stripe.js'
 import { paidAmount, verifyPaddleSignature } from '../services/paddle.js'
 import { verifyCallback } from '../services/liqpay.js'
-import { GUMROAD_FREE_COURSES, getGumroadSale, parsePing, tierFromVariants, verifyGumroadSignature } from '../services/gumroad.js'
+import { GUMROAD_FREE_COURSES, getGumroadSale, gumroadItemId, parsePing, tierFromVariants, verifyGumroadSignature } from '../services/gumroad.js'
 import { quoteMarketplaceItem } from '../services/marketplace.js'
 import { courses as courseCatalog } from '../../src/data/courses.js'
 import { VAULT_PRODUCTS } from '../../src/data/vaultProducts.js'
@@ -183,8 +183,7 @@ const GUMROAD_CATALOG = [...courseCatalog, ...VAULT_PRODUCTS, ...COURSE_BUNDLES]
  * A sale Gumroad made without our checkout — straight from the storefront —
  * is matched to an account by the buyer's email, at the price Gumroad charged.
  */
-async function adoptGumroadSale(db, ping, saleId) {
-  const itemId = ping.product_permalink
+async function adoptGumroadSale(db, ping, saleId, itemId) {
   const user = await db.get('SELECT id, email FROM users WHERE lower(email) = lower(?) LIMIT 1', [ping.email || ''])
   const course = GUMROAD_CATALOG.find((entry) => entry.id === itemId)
   let store = null
@@ -248,8 +247,10 @@ export async function handleGumroadPing(req, res) {
       await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ignored', payload: { saleId } })
       return res.json({ ok: true, ignored: true })
     }
-    if (GUMROAD_FREE_COURSES.includes(ping.product_permalink)) {
-      await logWebhookEvent({ provider: 'gumroad', eventName: 'sale:free', status: 'ignored', payload: { saleId, permalink: ping.product_permalink } })
+    // Gumroad names the product by its own short permalink; ours is the custom one.
+    const itemId = (await gumroadItemId({ productId: ping.product_id, permalink: ping.product_permalink })) || ping.product_permalink
+    if (GUMROAD_FREE_COURSES.includes(itemId)) {
+      await logWebhookEvent({ provider: 'gumroad', eventName: 'sale:free', status: 'ignored', payload: { saleId, permalink: itemId } })
       return res.json({ ok: true, ignored: true })
     }
 
@@ -262,7 +263,7 @@ export async function handleGumroadPing(req, res) {
       await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ignored', payload: { saleId, reason: sale ? 'reversed' : 'unknown_sale' } })
       return res.json({ ok: true, ignored: true })
     }
-    const permalink = ping.product_permalink
+    const permalink = itemId
     const pid = ping.url_params?.pid
     let payment = pid
       ? await db.get("SELECT * FROM payments WHERE id = ? AND provider = 'gumroad' LIMIT 1", [pid])
@@ -270,7 +271,7 @@ export async function handleGumroadPing(req, res) {
     if (payment && payment.course_id !== permalink) payment = null
     if (payment && payment.status === 'completed' && payment.external_id !== saleId) payment = null
     if (!payment) payment = await db.get("SELECT * FROM payments WHERE provider = 'gumroad' AND external_id = ? LIMIT 1", [saleId])
-    if (!payment) payment = await adoptGumroadSale(db, ping, saleId)
+    if (!payment) payment = await adoptGumroadSale(db, ping, saleId, itemId)
     if (!payment || payment.status === 'unclaimed') {
       await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ignored', payload: { saleId, permalink, email: ping.email, reason: payment ? 'no_account' : 'unknown_item' } })
       alertUnclaimedSale({
