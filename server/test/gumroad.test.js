@@ -33,6 +33,10 @@ test('Gumroad: discounted checkout link with a single-use code, signed pings gra
         offerCodes.push({ product: decodeURIComponent(code[1]), ...JSON.parse(raw) })
         return res.end(JSON.stringify({ success: true, offer_code: { id: 'oc1' } }))
       }
+      if (req.method === 'GET' && req.url.startsWith('/sales?')) {
+        const email = new URL(req.url, 'http://x').searchParams.get('email')
+        return res.end(JSON.stringify({ success: true, sales: [...sales.values()].filter((s) => s.email === email) }))
+      }
       const sale = req.url.match(/^\/sales\/(.+)$/)
       if (req.method === 'GET' && sale && sales.has(decodeURIComponent(sale[1]))) {
         return res.end(JSON.stringify({ success: true, sale: sales.get(decodeURIComponent(sale[1])) }))
@@ -160,12 +164,25 @@ test('Gumroad: discounted checkout link with a single-use code, signed pings gra
     assert.equal((await sell('s4', { product_id: 'g_course', product_permalink: 'kpqwze', email: 'nobody@example.com' })).status, 200)
     assert.equal((await db.get("SELECT status FROM payments WHERE external_id = 's4'")).status, 'unclaimed')
 
+    // a sale whose ping never arrived: Studio asks Gumroad and settles it
+    const lost = await fetch(`${base}/api/payments/gumroad/marketplace`, { method: 'POST', headers: auth, body: JSON.stringify({ productId: 'mp-voice-beauty-salon', licenseTier: 'personal' }) }).then((r) => r.json())
+    await db.run("UPDATE entitlements SET status = 'revoked' WHERE user_id = ? AND product_id = 'mp-voice-beauty-salon'", [user.id])
+    const admin = await fetch(`${base}/api/admin/login`, { method: 'POST', headers: json, body: JSON.stringify({ password: 'AdminTest-2026-Only!' }) }).then((r) => r.json())
+    const recheck = () => fetch(`${base}/api/admin/orders/${lost.paymentId}/recheck`, { method: 'POST', headers: { ...json, Authorization: `Bearer ${admin.token}` } }).then((r) => r.json())
+    assert.equal((await recheck()).found, false)
+    sales.set('s5', { id: 's5', email, product_id: 'g_store', product_permalink: 'mlvut', url_params: { pid: lost.paymentId }, refunded: false, chargedback: false })
+    const settled = await recheck()
+    assert.equal(settled.outcome, 'ok', JSON.stringify(settled))
+    assert.equal(settled.status, 'completed')
+    assert.ok(await db.get("SELECT 1 AS ok FROM entitlements WHERE user_id = ? AND product_id = 'mp-voice-beauty-salon' AND status = 'active'", [user.id]))
+
     // refunds take it back
     assert.equal((await ping({ sale_id: 's3', resource_name: 'refund', refunded: 'true' })).status, 200)
     // the pack's other course goes; the one bought on its own (s1) stays
     assert.equal(await owns('ai-content-creator'), false)
     assert.equal(await owns('ai-productivity-master'), true)
     assert.equal((await ping({ sale_id: 's2', resource_name: 'dispute' })).status, 200)
+    assert.equal((await ping({ sale_id: 's5', resource_name: 'dispute' })).status, 200)
     assert.equal(await db.get("SELECT 1 AS ok FROM entitlements WHERE user_id = ? AND product_id = 'mp-voice-beauty-salon' AND status = 'active'", [user.id]), undefined)
     assert.equal(await owns('ai-productivity-master'), true)
   } finally {

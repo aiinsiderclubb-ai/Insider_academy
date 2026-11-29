@@ -113,6 +113,26 @@ export async function gumroadItemId({ productId, permalink } = {}) {
   return find(await gumroadProducts()) || find(await gumroadProducts({ fresh: true }))
 }
 
+/**
+ * The Gumroad sale that paid one of our orders: it carries our payment id as
+ * the `pid` URL parameter, or is the sale already recorded on the order.
+ */
+export async function findGumroadSaleFor(payment) {
+  if (payment.external_id) {
+    const known = await getGumroadSale(payment.external_id).catch((err) => (err.status === 404 ? null : Promise.reject(err)))
+    if (known) return known
+  }
+  if (!payment.email) return null
+  let next = `/sales?email=${encodeURIComponent(payment.email)}`
+  for (let page = 0; next && page < 20; page++) {
+    const res = await gumroadRequest('GET', next)
+    const hit = (res.sales || []).find((sale) => sale.url_params?.pid === payment.id)
+    if (hit) return hit
+    next = res.next_page_url ? String(res.next_page_url).replace(/^(?:https?:\/\/[^/]+)?\/v2(?=\/)/, '') : null
+  }
+  return null
+}
+
 export function resetGumroadCache() {
   productCache = { at: 0, map: new Map() }
 }

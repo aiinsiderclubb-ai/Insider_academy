@@ -9,7 +9,8 @@ import { coursePlans } from '../services/coursePlan.js'
 import { mapLogin } from '../services/loginLog.js'
 import { createUserNotification } from '../services/notifications.js'
 import { getMarketplaceProduct, getBundle } from '../services/marketplace.js'
-import { revokePaymentAccess } from './webhooks.js'
+import { revokePaymentAccess, settleGumroadSale } from './webhooks.js'
+import { findGumroadSaleFor } from '../services/gumroad.js'
 import { courses as courseCatalog } from '../../src/data/courses.js'
 import { VAULT_PRODUCTS } from '../../src/data/vaultProducts.js'
 import { COURSE_BUNDLES } from '../../src/data/coursePacks.js'
@@ -191,6 +192,37 @@ router.post('/orders/:id/revoke', requireAdmin('admin'), async (req, res) => {
   const revoked = await revokePaymentAccess(db, payment, `admin:${String(req.body?.reason || 'manual').slice(0, 80)}`)
   await logAudit({ actorEmail: actor(req), action: 'order.revoke', targetType: 'payment', targetId: payment.id, meta: { email: payment.email, item: payment.course_id, revoked, reason: req.body?.reason || null } })
   res.json({ ok: true, revoked })
+})
+
+/**
+ * Asks Gumroad whether an unpaid order was in fact paid — for a sale whose
+ * ping went missing or was dropped — and settles it as the ping would have.
+ */
+router.post('/orders/:id/recheck', requireAdmin('admin'), async (req, res) => {
+  const db = getDb()
+  const payment = await db.get('SELECT * FROM payments WHERE id = ?', [req.params.id])
+  if (!payment) return res.status(404).json({ error: 'Order not found', errorRu: 'Заказ не найден' })
+  if (payment.provider !== 'gumroad') return res.status(409).json({ error: 'Only Gumroad orders can be re-checked', errorRu: 'Проверить можно только заказ через Gumroad' })
+  if (payment.status === 'completed') return res.json({ ok: true, status: 'completed' })
+  let sale
+  try {
+    sale = await findGumroadSaleFor(payment)
+  } catch (err) {
+    return res.status(502).json({ error: err.message, errorRu: 'Gumroad не ответил, попробуйте ещё раз' })
+  }
+  if (!sale) return res.json({ ok: true, status: payment.status, found: false })
+  const outcome = await settleGumroadSale(db, {
+    sale_id: sale.id,
+    product_id: sale.product_id,
+    product_permalink: sale.product_permalink,
+    product_name: sale.product_name,
+    email: sale.email || payment.email,
+    url_params: sale.url_params || {},
+    variants: sale.variants || {},
+  }, 'sale:recheck')
+  const after = await db.get('SELECT status FROM payments WHERE id = ?', [payment.id])
+  await logAudit({ actorEmail: actor(req), action: 'order.recheck', targetType: 'payment', targetId: payment.id, meta: { email: payment.email, item: payment.course_id, saleId: sale.id, outcome: outcome.status, reason: outcome.reason || null } })
+  res.json({ ok: true, found: true, status: after?.status || payment.status, outcome: outcome.status, reason: outcome.reason || null })
 })
 
 /* --------------------------------- learners -------------------------------- */

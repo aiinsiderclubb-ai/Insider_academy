@@ -214,6 +214,63 @@ async function adoptGumroadSale(db, ping, saleId, itemId) {
   return db.get('SELECT * FROM payments WHERE id = ? LIMIT 1', [paymentId])
 }
 
+/**
+ * Settles one Gumroad sale: finds the item and the order it pays for (our
+ * payment id rides along as a URL parameter, or the buyer's email matches an
+ * account) and grants it. Used by the ping and by a manual re-check in Studio.
+ */
+export async function settleGumroadSale(db, ping, kind = 'sale') {
+  const saleId = ping.sale_id
+  // Gumroad names the product by its own short permalink; ours is the custom one.
+  const itemId = (await gumroadItemId({ productId: ping.product_id, permalink: ping.product_permalink })) || ping.product_permalink
+  if (GUMROAD_FREE_COURSES.includes(itemId)) {
+    await logWebhookEvent({ provider: 'gumroad', eventName: 'sale:free', status: 'ignored', payload: { saleId, permalink: itemId } })
+    return { status: 'ignored', reason: 'free' }
+  }
+
+  // The ping says a sale happened; Gumroad's own record says what was sold.
+  const sale = await getGumroadSale(saleId).catch((err) => {
+    if (err.status === 404) return null
+    throw err
+  })
+  if (!sale || sale.refunded || sale.chargedback) {
+    await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ignored', payload: { saleId, reason: sale ? 'reversed' : 'unknown_sale' } })
+    return { status: 'ignored', reason: sale ? 'reversed' : 'unknown_sale' }
+  }
+  const permalink = itemId
+  const pid = ping.url_params?.pid
+  let payment = pid
+    ? await db.get("SELECT * FROM payments WHERE id = ? AND provider = 'gumroad' LIMIT 1", [pid])
+    : null
+  if (payment && payment.course_id !== permalink) payment = null
+  if (payment && payment.status === 'completed' && payment.external_id !== saleId) payment = null
+  if (!payment) payment = await db.get("SELECT * FROM payments WHERE provider = 'gumroad' AND external_id = ? LIMIT 1", [saleId])
+  if (!payment) payment = await adoptGumroadSale(db, ping, saleId, itemId)
+  if (!payment || payment.status === 'unclaimed') {
+    await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ignored', payload: { saleId, permalink, email: ping.email, reason: payment ? 'no_account' : 'unknown_item' } })
+    alertUnclaimedSale({
+      provider: 'gumroad',
+      saleId,
+      email: ping.email,
+      item: payment?.course_title || ping.product_name || permalink,
+      reason: payment ? 'no_account' : 'unknown_item',
+    })
+    return { status: 'ignored', reason: payment ? 'no_account' : 'unknown_item' }
+  }
+
+  // The license the buyer settled on at Gumroad is the one they paid for.
+  const tier = tierFromVariants(ping.variants)
+  if (tier) await db.run('UPDATE checkout_contexts SET license_tier = ? WHERE payment_id = ?', [tier, payment.id])
+  if (payment.status === 'pending' && payment.external_id !== saleId) {
+    await db.run('UPDATE payments SET external_id = ? WHERE id = ?', [saleId, payment.id])
+    payment = { ...payment, external_id: saleId }
+  }
+  const result = await reconcile(payment, { provider: 'gumroad', externalId: saleId })
+  await db.run('UPDATE checkout_contexts SET provider_reference = ? WHERE payment_id = ?', [saleId, payment.id])
+  await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ok', payload: { saleId, paymentId: payment.id, courseId: result.courseId } })
+  return { status: 'ok', paymentId: payment.id }
+}
+
 export async function handleGumroadPing(req, res) {
   const rawBody = req.body
   const signature = req.headers['x-gumroad-signature']
@@ -247,54 +304,8 @@ export async function handleGumroadPing(req, res) {
       await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ignored', payload: { saleId } })
       return res.json({ ok: true, ignored: true })
     }
-    // Gumroad names the product by its own short permalink; ours is the custom one.
-    const itemId = (await gumroadItemId({ productId: ping.product_id, permalink: ping.product_permalink })) || ping.product_permalink
-    if (GUMROAD_FREE_COURSES.includes(itemId)) {
-      await logWebhookEvent({ provider: 'gumroad', eventName: 'sale:free', status: 'ignored', payload: { saleId, permalink: itemId } })
-      return res.json({ ok: true, ignored: true })
-    }
-
-    // The ping says a sale happened; Gumroad's own record says what was sold.
-    const sale = await getGumroadSale(saleId).catch((err) => {
-      if (err.status === 404) return null
-      throw err
-    })
-    if (!sale || sale.refunded || sale.chargedback) {
-      await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ignored', payload: { saleId, reason: sale ? 'reversed' : 'unknown_sale' } })
-      return res.json({ ok: true, ignored: true })
-    }
-    const permalink = itemId
-    const pid = ping.url_params?.pid
-    let payment = pid
-      ? await db.get("SELECT * FROM payments WHERE id = ? AND provider = 'gumroad' LIMIT 1", [pid])
-      : null
-    if (payment && payment.course_id !== permalink) payment = null
-    if (payment && payment.status === 'completed' && payment.external_id !== saleId) payment = null
-    if (!payment) payment = await db.get("SELECT * FROM payments WHERE provider = 'gumroad' AND external_id = ? LIMIT 1", [saleId])
-    if (!payment) payment = await adoptGumroadSale(db, ping, saleId, itemId)
-    if (!payment || payment.status === 'unclaimed') {
-      await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ignored', payload: { saleId, permalink, email: ping.email, reason: payment ? 'no_account' : 'unknown_item' } })
-      alertUnclaimedSale({
-        provider: 'gumroad',
-        saleId,
-        email: ping.email,
-        item: payment?.course_title || ping.product_name || permalink,
-        reason: payment ? 'no_account' : 'unknown_item',
-      })
-      return res.json({ ok: true, ignored: true })
-    }
-
-    // The license the buyer settled on at Gumroad is the one they paid for.
-    const tier = tierFromVariants(ping.variants)
-    if (tier) await db.run('UPDATE checkout_contexts SET license_tier = ? WHERE payment_id = ?', [tier, payment.id])
-    if (payment.status === 'pending' && payment.external_id !== saleId) {
-      await db.run('UPDATE payments SET external_id = ? WHERE id = ?', [saleId, payment.id])
-      payment = { ...payment, external_id: saleId }
-    }
-    const result = await reconcile(payment, { provider: 'gumroad', externalId: saleId })
-    await db.run('UPDATE checkout_contexts SET provider_reference = ? WHERE payment_id = ?', [saleId, payment.id])
-    await logWebhookEvent({ provider: 'gumroad', eventName: kind, status: 'ok', payload: { saleId, paymentId: payment.id, courseId: result.courseId } })
-    res.json({ ok: true })
+    const outcome = await settleGumroadSale(db, ping, kind)
+    res.json(outcome.status === 'ok' ? { ok: true } : { ok: true, ignored: true })
   } catch (err) {
     console.error('[gumroad ping]', err.message)
     if (err.status !== 409) alertWebhookProblem('gumroad', 'error', err.message)
