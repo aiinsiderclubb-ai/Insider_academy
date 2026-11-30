@@ -181,6 +181,10 @@ export async function createApp() {
         lastErrorAt: info.last_error_date ? new Date(info.last_error_date * 1000).toISOString() : null,
         lastError: info.last_error_message || null,
         ...telegramDiagnostics,
+        // The bot the token belongs to, next to the one the site links people to: they must be the same.
+        tokenBot: await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN || config.telegram.botToken}/getMe`)
+          .then((r) => r.json()).then((d) => d?.result?.username || null).catch(() => null),
+        linkedBot: process.env.TELEGRAM_BOT_USERNAME || config.telegram.botUsername || null,
       })
     } catch (err) {
       res.status(502).json({ configured: true, error: err.message })
