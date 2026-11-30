@@ -169,7 +169,7 @@ export async function createApp() {
   // Whether Telegram delivers the bot's messages here: no URL or token, only the match and the last error.
   app.get('/api/health/telegram', async (_req, res) => {
     try {
-      const { getWebhookInfo } = await import('./services/telegram.js')
+      const { getWebhookInfo, telegramDiagnostics } = await import('./services/telegram.js')
       const { getTelegramWebhookUrl } = await import('./services/telegramWebhookSetup.js')
       const info = await getWebhookInfo()
       if (!info) return res.json({ configured: false })
@@ -180,6 +180,7 @@ export async function createApp() {
         pendingUpdates: info.pending_update_count ?? 0,
         lastErrorAt: info.last_error_date ? new Date(info.last_error_date * 1000).toISOString() : null,
         lastError: info.last_error_message || null,
+        ...telegramDiagnostics,
       })
     } catch (err) {
       res.status(502).json({ configured: true, error: err.message })

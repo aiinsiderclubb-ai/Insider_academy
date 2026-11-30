@@ -3,7 +3,7 @@ import { getDb } from '../db.js'
 import { requireAdmin, requireUser } from '../middleware/auth.js'
 import { prelaunchBlocked } from '../middleware/prelaunch.js'
 import { config } from '../config.js'
-import { sendTelegramMessage, telegramWebhookSecret } from '../services/telegram.js'
+import { sendTelegramMessage, telegramWebhookSecret, telegramDiagnostics } from '../services/telegram.js'
 import { handleTelegramUpdate } from '../services/telegramBotHandlers.js'
 import { getTelegramWebhookUrl } from '../services/telegramWebhookSetup.js'
 import {
@@ -61,10 +61,21 @@ function verifyTelegramWebhookSecret(req, res, next) {
 }
 
 router.post('/webhook', verifyTelegramWebhookSecret, async (req, res) => {
+  const msg = req.body?.message
+  const entry = {
+    at: new Date().toISOString(),
+    kind: msg ? 'message' : Object.keys(req.body || {}).filter((k) => k !== 'update_id')[0] || 'empty',
+    chatType: msg?.chat?.type || null,
+    command: String(msg?.text || '').trim().split(/\s+/)[0].slice(0, 32).replace(/^([^/].*)$/, '(text)') || null,
+    hasPayload: /^\/start\s+\S/.test(String(msg?.text || '').trim()),
+    error: null,
+  }
+  telegramDiagnostics.lastUpdate = entry
   try {
     await handleTelegramUpdate(req.body)
     res.json({ ok: true })
   } catch (err) {
+    entry.error = err.message
     console.error('[telegram webhook]', err.message)
     res.json({ ok: true })
   }

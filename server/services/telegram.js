@@ -33,8 +33,18 @@ export async function sendTelegramMessage(chatId, text, extra = {}) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML', ...extra }),
   })
+  if (!res.ok) {
+    const detail = await res.json().then((d) => d?.description).catch(() => null)
+    telegramDiagnostics.lastSendError = { at: new Date().toISOString(), status: res.status, description: detail || null }
+    console.warn('[telegram] sendMessage failed:', res.status, detail)
+  } else {
+    telegramDiagnostics.lastSendOkAt = new Date().toISOString()
+  }
   return res.ok
 }
+
+/** What the bot last did, for /api/health/telegram: no chat ids, no text beyond the command word. */
+export const telegramDiagnostics = { lastUpdate: null, lastSendOkAt: null, lastSendError: null }
 
 export async function sendTelegramSticker(chatId, stickerFileId) {
   const token = botToken()
