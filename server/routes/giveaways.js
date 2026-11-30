@@ -5,6 +5,7 @@ import { requireUser, optionalUser } from '../middleware/auth.js'
 import { getServerGiveaway, isGiveawayOpen, publicGiveawayStatus, SERVER_GIVEAWAYS } from '../data/giveaways.js'
 import { checkChannelMembership } from '../services/telegramChannel.js'
 import { notifyAdmin, escapeHtml } from '../services/adminAlerts.js'
+import { sendEntryWelcome, sendReferralCredit, sendShareCredit } from '../services/giveawayMessages.js'
 import { nowIso } from '../db/time.js'
 import { rateLimitMiddleware } from '../middleware/rateLimit.js'
 import {
@@ -244,8 +245,9 @@ router.post('/:slug/enter', (req, _res, next) => { noteAttempt('received'); next
   )
 
   const referrer = await resolveReferrer(db, req.params.slug, req.body?.referralCode, req.userId)
+  let referralCounted = false
   if (referrer) {
-    await recordBonusAction(db, {
+    referralCounted = await recordBonusAction(db, {
       giveawayId: req.params.slug,
       beneficiaryUserId: referrer.id,
       actionUserId: req.userId,
@@ -257,6 +259,27 @@ router.post('/:slug/enter', (req, _res, next) => { noteAttempt('received'); next
   const state = await buildGiveawayState(db, req.params.slug, req.userId)
   noteAttempt('entered')
   res.status(201).json({ ok: true, referralApplied: Boolean(referrer), ...state })
+  sendEntryWelcome({
+    chatId: user.telegram_chat_id,
+    slug: req.params.slug,
+    endsAt: meta.endsAt,
+    chances: state?.chances ?? 0,
+    shareCode: state?.shareCode,
+    referred: Boolean(referrer),
+  })
+  if (referralCounted) {
+    // The friend who sent the link hears that it worked.
+    Promise.all([
+      db.get('SELECT telegram_chat_id FROM users WHERE id = ?', [referrer.id]),
+      buildGiveawayState(db, req.params.slug, referrer.id),
+    ]).then(([row, referrerState]) => sendReferralCredit({
+      chatId: row?.telegram_chat_id,
+      slug: req.params.slug,
+      referralCount: referrerState?.referralCount ?? 1,
+      chances: referrerState?.chances ?? 0,
+      shareCode: referrerState?.shareCode,
+    })).catch((err) => console.warn('[giveaway] referral message:', err.message))
+  }
   notifyAdmin([
     `🎟 <b>Новый участник розыгрыша</b> ${escapeHtml(req.params.slug)}`,
     `${escapeHtml(user.email)}${user.telegram_username ? ` · @${escapeHtml(user.telegram_username)}` : ''}`,
@@ -287,6 +310,11 @@ router.post('/:slug/share', requireUser, shareLimit, async (req, res) => {
   })
   const state = await buildGiveawayState(db, req.params.slug, req.userId)
   res.status(recorded ? 201 : 200).json({ ok: true, alreadyRecorded: !recorded, ...state })
+  if (recorded) {
+    db.get('SELECT telegram_chat_id FROM users WHERE id = ?', [req.userId])
+      .then((row) => sendShareCredit({ chatId: row?.telegram_chat_id, slug: req.params.slug, chances: state?.chances ?? 0 }))
+      .catch(() => {})
+  }
 })
 
 // A crash while entering would otherwise only reach the server log.
