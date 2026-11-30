@@ -4,6 +4,7 @@ import { getDb } from '../db.js'
 import { requireUser, optionalUser } from '../middleware/auth.js'
 import { getServerGiveaway, isGiveawayOpen, publicGiveawayStatus, SERVER_GIVEAWAYS } from '../data/giveaways.js'
 import { checkChannelMembership } from '../services/telegramChannel.js'
+import { notifyAdmin, escapeHtml } from '../services/adminAlerts.js'
 import { nowIso } from '../db/time.js'
 import { rateLimitMiddleware } from '../middleware/rateLimit.js'
 import {
@@ -211,6 +212,7 @@ router.post('/:slug/enter', requireUser, enterLimit, async (req, res) => {
 
   const check = await checkChannelMembership(user.telegram_chat_id, meta.telegramChannel)
   if (!check.subscribed) {
+    console.warn('[giveaway] entry refused, not subscribed:', req.params.slug, req.userId, check.error || check.status)
     return res.status(403).json({
       error: 'Not subscribed to channel',
       errorRu: 'Подпишитесь на Telegram-канал AI Insider и нажмите «Проверить подписку»',
@@ -244,6 +246,12 @@ router.post('/:slug/enter', requireUser, enterLimit, async (req, res) => {
 
   const state = await buildGiveawayState(db, req.params.slug, req.userId)
   res.status(201).json({ ok: true, referralApplied: Boolean(referrer), ...state })
+  notifyAdmin([
+    `🎟 <b>Новый участник розыгрыша</b> ${escapeHtml(req.params.slug)}`,
+    `${escapeHtml(user.email)}${user.telegram_username ? ` · @${escapeHtml(user.telegram_username)}` : ''}`,
+    referrer ? 'Пришёл по ссылке друга' : null,
+    `Всего участников: <b>${state?.participantCount ?? '—'}</b>`,
+  ].filter(Boolean).join('\n')).catch(() => {})
 })
 
 router.post('/:slug/share', requireUser, shareLimit, async (req, res) => {
