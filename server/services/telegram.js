@@ -53,7 +53,8 @@ export async function setWebhook(webhookUrl, secretToken) {
   const body = {
     url: webhookUrl,
     allowed_updates: ['message', 'callback_query'],
-    drop_pending_updates: true,
+    // Every deploy sets the webhook again; dropping pending updates lost messages sent while it restarted.
+    drop_pending_updates: false,
   }
   if (secretToken) body.secret_token = secretToken
   const res = await fetch(`${apiBase()}/bot${token}/setWebhook`, {
