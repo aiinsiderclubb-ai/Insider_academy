@@ -4,7 +4,9 @@ export const SERVER_GIVEAWAYS = {
     id: 'claude-pro',
     status: 'active',
     endsAt: process.env.GIVEAWAY_CLAUDE_ENDS_AT || '2026-12-18T23:59:59+03:00',
-    telegramChannel: process.env.TELEGRAM_GIVEAWAY_CHANNEL || '@aiinsiderclub',
+    // AI Insider, a private channel (invite t.me/+ECZbsUy0bD03NGFk), so it goes by its numeric id.
+    // The bot must stay an admin there or getChatMember cannot see subscribers.
+    telegramChannel: process.env.TELEGRAM_GIVEAWAY_CHANNEL || '-1002328574332',
   },
 }
 
