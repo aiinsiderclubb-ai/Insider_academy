@@ -1,13 +1,21 @@
-import { sendTelegramMessage } from './telegram.js'
+import { sendTelegramMessage, hasSeparateTeamBot } from './telegram.js'
 import { consumeLinkToken, linkByPersonalId, unlinkByChatId, getBotUsername } from './telegramLink.js'
 import { isAdminChat } from './adminAlerts.js'
 import { handleAdminCommand } from './adminDigest.js'
 
 const PERSONAL_ID_RE = /^AIA-[A-Z0-9]{6}$/i
 
-export async function handleTelegramUpdate(update) {
+/**
+ * `bot` is the bot that received the update. With two bots the team bot
+ * answers only the team's commands and the academy bot only learners; with
+ * one bot (no academy token) it does both, as before.
+ */
+export async function handleTelegramUpdate(update, { bot = 'academy' } = {}) {
   const msg = update?.message
   if (!msg) return
+  const separate = hasSeparateTeamBot()
+  const servesTeam = !separate || bot === 'team'
+  const servesLearners = !separate || bot === 'academy'
 
   const chatId = String(msg.chat.id)
   const text = (msg.text || '').trim()
@@ -17,15 +25,27 @@ export async function handleTelegramUpdate(update) {
 
   // Setting up the team chat starts with learning its id.
   if (command === '/chatid') {
-    return sendTelegramMessage(chatId, `ID этого чата: <code>${chatId}</code>\n\nДля уведомлений команды: TELEGRAM_ADMIN_CHAT_ID на Render.`)
+    return sendTelegramMessage(chatId, `ID этого чата: <code>${chatId}</code>\n\nДля уведомлений команды: TELEGRAM_ADMIN_CHAT_ID на Render.`, {}, { bot })
   }
-  if (isAdminChat(chatId)) {
+  if (servesTeam && isAdminChat(chatId)) {
     if (await handleAdminCommand(chatId, text)) return
     // An admin's own private chat still works as a learner's; a group does not.
     if (isGroup) return
   }
   // In any other group the bot listens only for /chatid — no linking prompts to strangers.
   if (isGroup) return
+
+  // A learner who wrote to the team bot is sent to the academy one.
+  if (!servesLearners) {
+    if (isAdminChat(chatId)) return
+    const academy = getBotUsername()
+    return sendTelegramMessage(
+      chatId,
+      `Это служебный бот команды. Уведомления Academy приходят от ${academy ? `@${academy}` : 'бота Academy'}.`,
+      {},
+      { bot }
+    )
+  }
 
   if (text.startsWith('/start')) {
     const payload = (text.split(' ')[1] || '').trim()

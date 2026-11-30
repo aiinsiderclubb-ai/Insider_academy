@@ -1,9 +1,10 @@
-import { config } from '../config.js'
+import { botToken } from './telegram.js'
 
 const MEMBER_STATUSES = new Set(['creator', 'administrator', 'member', 'restricted'])
 
+// The academy bot is the one made an admin of the channel.
 function getBotToken() {
-  return process.env.TELEGRAM_BOT_TOKEN || config.telegram.botToken || ''
+  return botToken('academy')
 }
 
 export function normalizeChannelId(channel) {

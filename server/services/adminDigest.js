@@ -89,7 +89,7 @@ export async function handleAdminCommand(chatId, text) {
   if (!command.startsWith('/')) return false
   // `/start link_…` is a learner linking their account, even in an admin's own chat.
   if (command === '/start' && args.length) return false
-  const reply = (body) => sendTelegramMessage(chatId, body, { disable_web_page_preview: true })
+  const reply = (body) => sendTelegramMessage(chatId, body, { disable_web_page_preview: true }, { bot: 'team' })
   const today = zurichDay()
   switch (command) {
     case '/start':

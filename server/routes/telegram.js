@@ -3,7 +3,7 @@ import { getDb } from '../db.js'
 import { requireAdmin, requireUser } from '../middleware/auth.js'
 import { prelaunchBlocked } from '../middleware/prelaunch.js'
 import { config } from '../config.js'
-import { sendTelegramMessage, telegramWebhookSecret, telegramDiagnostics } from '../services/telegram.js'
+import { sendTelegramMessage, telegramWebhookSecret, telegramDiagnostics, botToken } from '../services/telegram.js'
 import { handleTelegramUpdate } from '../services/telegramBotHandlers.js'
 import { getTelegramWebhookUrl } from '../services/telegramWebhookSetup.js'
 import {
@@ -26,9 +26,10 @@ const router = Router()
 async function resolveBotUsername() {
   const fromEnv = getBotUsername()
   if (fromEnv) return fromEnv
-  if (!config.telegram.botToken) return ''
+  const token = botToken('academy')
+  if (!token) return ''
   try {
-    const res = await fetch(`https://api.telegram.org/bot${config.telegram.botToken}/getMe`)
+    const res = await fetch(`https://api.telegram.org/bot${token}/getMe`)
     const data = await res.json()
     return data?.result?.username || ''
   } catch {
@@ -60,10 +61,11 @@ function verifyTelegramWebhookSecret(req, res, next) {
   next()
 }
 
-router.post('/webhook', verifyTelegramWebhookSecret, async (req, res) => {
+async function receiveUpdate(bot, req, res) {
   const msg = req.body?.message
   const entry = {
     at: new Date().toISOString(),
+    bot,
     kind: msg ? 'message' : Object.keys(req.body || {}).filter((k) => k !== 'update_id')[0] || 'empty',
     chatType: msg?.chat?.type || null,
     command: String(msg?.text || '').trim().split(/\s+/)[0].slice(0, 32).replace(/^([^/].*)$/, '(text)') || null,
@@ -72,17 +74,22 @@ router.post('/webhook', verifyTelegramWebhookSecret, async (req, res) => {
   }
   telegramDiagnostics.lastUpdate = entry
   try {
-    await handleTelegramUpdate(req.body)
+    await handleTelegramUpdate(req.body, { bot })
     res.json({ ok: true })
   } catch (err) {
     entry.error = err.message
     console.error('[telegram webhook]', err.message)
     res.json({ ok: true })
   }
-})
+}
+
+// The academy bot (learners). With a single bot this one gets everything.
+router.post('/webhook', verifyTelegramWebhookSecret, (req, res) => receiveUpdate('academy', req, res))
+// A separate team bot: alerts chat commands.
+router.post('/webhook/team', verifyTelegramWebhookSecret, (req, res) => receiveUpdate('team', req, res))
 
 router.get('/webhook-info', requireAdmin('admin'), async (_req, res) => {
-  if (!config.telegram.botToken) return res.json({ configured: false })
+  if (!botToken('academy')) return res.json({ configured: false })
   const { getWebhookInfo } = await import('../services/telegram.js')
   const info = await getWebhookInfo()
   res.json({
@@ -96,7 +103,7 @@ router.get('/webhook-info', requireAdmin('admin'), async (_req, res) => {
 router.get('/bot-info', async (_req, res) => {
   const username = await resolveBotUsername()
   res.json({
-    enabled: Boolean(config.telegram.botToken || config.telegram.botServiceUrl),
+    enabled: Boolean(botToken('academy') || config.telegram.botServiceUrl),
     botUsername: username || null,
     botUrl: username ? `https://t.me/${username}` : null,
     deepLinkSupported: Boolean(username),

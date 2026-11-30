@@ -15,8 +15,25 @@ export function telegramWebhookSecret() {
   return crypto.createHmac('sha256', base).update('telegram-webhook').digest('hex')
 }
 
-function botToken() {
-  return process.env.TELEGRAM_BOT_TOKEN || config.telegram.botToken || ''
+/**
+ * Two bots, when both tokens are set:
+ * - `academy` talks to learners: linking, notifications, the giveaway's
+ *   channel check. TELEGRAM_BOT_NOTIFICATION_ACADEMY (@InsiderAcademyNotifyBot).
+ * - `team` talks to the team chat: sales alerts, reports, /today.
+ *   TELEGRAM_BOT_TOKEN.
+ * With only TELEGRAM_BOT_TOKEN, one bot does both.
+ */
+export function botToken(bot = 'academy') {
+  const team = process.env.TELEGRAM_BOT_TOKEN || config.telegram.botToken || ''
+  const academy = process.env.TELEGRAM_BOT_NOTIFICATION_ACADEMY || ''
+  return bot === 'team' ? team || academy : academy || team
+}
+
+/** True when learners and the team are served by different bots. */
+export function hasSeparateTeamBot() {
+  const academy = botToken('academy')
+  const team = botToken('team')
+  return Boolean(academy && team && academy !== team)
 }
 
 /** Tests point this at a local stand-in; production always talks to Telegram. */
@@ -24,8 +41,8 @@ function apiBase() {
   return (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/$/, '')
 }
 
-export async function sendTelegramMessage(chatId, text, extra = {}) {
-  const token = botToken()
+export async function sendTelegramMessage(chatId, text, extra = {}, { bot = 'academy' } = {}) {
+  const token = botToken(bot)
   if (!token || !chatId) return false
   const url = `${apiBase()}/bot${token}/sendMessage`
   const res = await fetch(url, {
@@ -35,7 +52,7 @@ export async function sendTelegramMessage(chatId, text, extra = {}) {
   })
   if (!res.ok) {
     const detail = await res.json().then((d) => d?.description).catch(() => null)
-    telegramDiagnostics.lastSendError = { at: new Date().toISOString(), status: res.status, description: detail || null }
+    telegramDiagnostics.lastSendError = { at: new Date().toISOString(), bot, status: res.status, description: detail || null }
     console.warn('[telegram] sendMessage failed:', res.status, detail)
   } else {
     telegramDiagnostics.lastSendOkAt = new Date().toISOString()
@@ -57,8 +74,8 @@ export async function sendTelegramSticker(chatId, stickerFileId) {
   return res.ok
 }
 
-export async function setWebhook(webhookUrl, secretToken) {
-  const token = botToken()
+export async function setWebhook(webhookUrl, secretToken, { bot = 'academy' } = {}) {
+  const token = botToken(bot)
   if (!token) return { ok: false }
   const body = {
     url: webhookUrl,
@@ -75,8 +92,8 @@ export async function setWebhook(webhookUrl, secretToken) {
   return res.json()
 }
 
-export async function getWebhookInfo() {
-  const token = botToken()
+export async function getWebhookInfo({ bot = 'academy' } = {}) {
+  const token = botToken(bot)
   if (!token) return null
   const res = await fetch(`${apiBase()}/bot${token}/getWebhookInfo`)
   const data = await res.json()

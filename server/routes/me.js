@@ -434,7 +434,7 @@ router.post('/support', async (req, res) => {
   const supportChatId = process.env.SUPPORT_TELEGRAM_CHAT_ID || ''
   const supportText = `📩 <b>Поддержка</b>\nОт: ${escapeHtml(user.name || user.email)}\nEmail: ${escapeHtml(user.email)}\n\n${escapeHtml(message.slice(0, 1500))}`
   if (supportChatId) {
-    sendTelegramMessage(supportChatId, supportText).catch(() => {})
+    sendTelegramMessage(supportChatId, supportText, {}, { bot: 'team' }).catch(() => {})
   } else {
     // Without a support chat of its own, support lands with the team.
     notifyAdmin(supportText)

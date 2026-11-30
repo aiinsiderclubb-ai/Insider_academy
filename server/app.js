@@ -167,24 +167,36 @@ export async function createApp() {
   })
 
   // Whether Telegram delivers the bot's messages here: no URL or token, only the match and the last error.
+  // Whether Telegram delivers each bot's messages here: no URL or token, only the match, the last error and the bots' names.
   app.get('/api/health/telegram', async (_req, res) => {
     try {
-      const { getWebhookInfo, telegramDiagnostics } = await import('./services/telegram.js')
+      const { getWebhookInfo, telegramDiagnostics, botToken, hasSeparateTeamBot } = await import('./services/telegram.js')
       const { getTelegramWebhookUrl } = await import('./services/telegramWebhookSetup.js')
-      const info = await getWebhookInfo()
-      if (!info) return res.json({ configured: false })
+      if (!botToken('academy')) return res.json({ configured: false })
+      const describe = async (bot) => {
+        const [info, me] = await Promise.all([
+          getWebhookInfo({ bot }),
+          fetch(`https://api.telegram.org/bot${botToken(bot)}/getMe`).then((r) => r.json()).catch(() => null),
+        ])
+        return {
+          username: me?.result?.username || null,
+          webhookSet: Boolean(info?.url),
+          urlMatches: info?.url === getTelegramWebhookUrl(bot),
+          pendingUpdates: info?.pending_update_count ?? 0,
+          lastErrorAt: info?.last_error_date ? new Date(info.last_error_date * 1000).toISOString() : null,
+          lastError: info?.last_error_message || null,
+        }
+      }
+      const separate = hasSeparateTeamBot()
+      const academy = await describe('academy')
       res.json({
         configured: true,
-        webhookSet: Boolean(info.url),
-        urlMatches: info.url === getTelegramWebhookUrl(),
-        pendingUpdates: info.pending_update_count ?? 0,
-        lastErrorAt: info.last_error_date ? new Date(info.last_error_date * 1000).toISOString() : null,
-        lastError: info.last_error_message || null,
-        ...telegramDiagnostics,
-        // The bot the token belongs to, next to the one the site links people to: they must be the same.
-        tokenBot: await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN || config.telegram.botToken}/getMe`)
-          .then((r) => r.json()).then((d) => d?.result?.username || null).catch(() => null),
+        separateTeamBot: separate,
+        // The site links learners to this name; it must be the academy bot's.
         linkedBot: process.env.TELEGRAM_BOT_USERNAME || config.telegram.botUsername || null,
+        academy,
+        team: separate ? await describe('team') : null,
+        ...telegramDiagnostics,
       })
     } catch (err) {
       res.status(502).json({ configured: true, error: err.message })

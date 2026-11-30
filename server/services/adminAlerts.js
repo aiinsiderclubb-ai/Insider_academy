@@ -74,7 +74,7 @@ export async function notifyAdmin(text, { once, buttons = [] } = {}) {
   try {
     if (once && !(await claimOnce(once))) return false
     const results = await Promise.all(chats.map((chatId) =>
-      sendTelegramMessage(chatId, text, extra).catch(() => false)
+      sendTelegramMessage(chatId, text, extra, { bot: 'team' }).catch(() => false)
     ))
     return results.some(Boolean)
   } catch (err) {

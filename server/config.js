@@ -154,7 +154,7 @@ export function isOpenAIEnabled() {
 }
 
 export function isTelegramEnabled() {
-  return Boolean(process.env.TELEGRAM_BOT_TOKEN || config.telegram.botToken)
+  return Boolean(process.env.TELEGRAM_BOT_TOKEN || config.telegram.botToken || process.env.TELEGRAM_BOT_NOTIFICATION_ACADEMY)
 }
 
 export function isTributeEnabled() {
