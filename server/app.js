@@ -203,6 +203,11 @@ export async function createApp() {
     }
   })
 
+  app.get('/api/health/giveaway', async (_req, res) => {
+    const { entryAttempts } = await import('./routes/giveaways.js')
+    res.json({ attempts: entryAttempts })
+  })
+
   app.get('/api/health/ready', async (_req, res) => {
     try {
       const db = getDb()

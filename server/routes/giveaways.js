@@ -189,7 +189,14 @@ router.post('/:slug/verify-telegram', requireUser, verifyTelegramLimit, async (r
   })
 })
 
-router.post('/:slug/enter', requireUser, enterLimit, async (req, res) => {
+/** The last few entry attempts, for /api/health/giveaway: outcome only, no user. */
+export const entryAttempts = []
+function noteAttempt(outcome, detail = null) {
+  entryAttempts.unshift({ at: new Date().toISOString(), outcome, detail })
+  entryAttempts.length = Math.min(entryAttempts.length, 10)
+}
+
+router.post('/:slug/enter', (req, _res, next) => { noteAttempt('received'); next() }, requireUser, enterLimit, async (req, res) => {
   const meta = getServerGiveaway(req.params.slug)
   if (!meta || meta.status !== 'active') {
     return res.status(404).json({ error: 'Giveaway not found or not active' })
@@ -204,6 +211,7 @@ router.post('/:slug/enter', requireUser, enterLimit, async (req, res) => {
     [req.userId]
   )
   if (!user?.telegram_chat_id) {
+    noteAttempt('no-telegram')
     return res.status(400).json({
       error: 'Connect Telegram bot first',
       errorRu: 'Подключите Telegram-бота в кабинете → раздел Telegram',
@@ -213,6 +221,7 @@ router.post('/:slug/enter', requireUser, enterLimit, async (req, res) => {
   const check = await checkChannelMembership(user.telegram_chat_id, meta.telegramChannel)
   if (!check.subscribed) {
     console.warn('[giveaway] entry refused, not subscribed:', req.params.slug, req.userId, check.error || check.status)
+    noteAttempt('not-subscribed', check.error || check.status || null)
     return res.status(403).json({
       error: 'Not subscribed to channel',
       errorRu: 'Подпишитесь на Telegram-канал AI Insider и нажмите «Проверить подписку»',
@@ -227,6 +236,7 @@ router.post('/:slug/enter', requireUser, enterLimit, async (req, res) => {
   }
 
   const id = `ge-${Date.now()}-${req.userId}`
+  noteAttempt('inserting')
   await db.run(
     `INSERT INTO giveaway_entries (id, giveaway_id, user_id, email, telegram_username, telegram_verified, created_at)
      VALUES (?, ?, ?, ?, ?, 1, ?)`,
@@ -245,6 +255,7 @@ router.post('/:slug/enter', requireUser, enterLimit, async (req, res) => {
   }
 
   const state = await buildGiveawayState(db, req.params.slug, req.userId)
+  noteAttempt('entered')
   res.status(201).json({ ok: true, referralApplied: Boolean(referrer), ...state })
   notifyAdmin([
     `🎟 <b>Новый участник розыгрыша</b> ${escapeHtml(req.params.slug)}`,
@@ -276,6 +287,12 @@ router.post('/:slug/share', requireUser, shareLimit, async (req, res) => {
   })
   const state = await buildGiveawayState(db, req.params.slug, req.userId)
   res.status(recorded ? 201 : 200).json({ ok: true, alreadyRecorded: !recorded, ...state })
+})
+
+// A crash while entering would otherwise only reach the server log.
+router.use((err, req, _res, next) => {
+  if (req.path.endsWith('/enter')) noteAttempt('error', String(err?.message || err).slice(0, 200))
+  next(err)
 })
 
 export default router
