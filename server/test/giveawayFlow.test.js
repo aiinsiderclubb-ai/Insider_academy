@@ -91,4 +91,52 @@ test('entering, a friend entering by the link and sharing each earn chances and 
   assert.equal(again.json.chances, 7)
   await settle()
   assert.equal(sent.length, before)
+
+  // Following a brand profile: +1 per network, with the handle the team will check.
+  const social = (token, network, handle) => call(token, 'social', { network, handle })
+  const followed = await social(anna, 'instagram', 'https://www.instagram.com/Anna_IG/?hl=ru')
+  assert.equal(followed.status, 201)
+  assert.equal(followed.json.chances, 8)
+  assert.equal(followed.json.socials.instagram, 'anna_ig')
+  assert.deepEqual(followed.json.socialTargets.map((s) => s.network), ['instagram', 'threads', 'youtube'])
+
+  const fixedTypo = await social(anna, 'instagram', '@anna_ig2')
+  assert.equal(fixedTypo.status, 200)
+  assert.equal(fixedTypo.json.chances, 8, 'a corrected handle earns nothing more')
+  assert.equal(fixedTypo.json.socials.instagram, 'anna_ig2')
+
+  assert.equal((await social(boris, 'instagram', 'anna_ig2')).status, 409, 'one handle, one entrant')
+  assert.equal((await social(anna, 'tiktok', 'anna')).status, 400)
+  assert.equal((await social(anna, 'threads', 'not a handle!')).status, 400)
+  assert.equal((await social(anna, 'youtube', '@AnnaTube')).json.chances, 9)
+
+  // The draw counts follows; a winner who does not qualify is set aside and drawn again.
+  const { SERVER_GIVEAWAYS } = await import('../data/giveaways.js')
+  const endsAt = SERVER_GIVEAWAYS['claude-pro'].endsAt
+  SERVER_GIVEAWAYS['claude-pro'].endsAt = '2020-01-01T00:00:00Z'
+  t.after(() => { SERVER_GIVEAWAYS['claude-pro'].endsAt = endsAt })
+  const login = await fetch(`http://127.0.0.1:${server.address().port}/api/admin/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'AdminTest-2026-Only!' }),
+  }).then((r) => r.json())
+  const admin = (action) => fetch(`http://127.0.0.1:${server.address().port}/api/admin/giveaways/claude-pro/${action}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${login.token}` }, body: '{}',
+  }).then(async (r) => ({ status: r.status, json: await r.json() }))
+
+  const draw = await admin('draw')
+  assert.equal(draw.status, 201)
+  assert.equal(draw.json.result.totalChances, 9 + 2)
+  const firstWinner = draw.json.result.winnerEmail
+  if (firstWinner === 'anna@example.test') {
+    assert.deepEqual(draw.json.result.winnerSocials.map((s) => s.url), [
+      'https://www.instagram.com/anna_ig2',
+      'https://www.youtube.com/@annatube',
+    ])
+  }
+  const redraw = await admin('redraw')
+  assert.equal(redraw.status, 201)
+  assert.notEqual(redraw.json.result.winnerEmail, firstWinner, 'the set-aside winner cannot win again')
+  assert.equal(redraw.json.result.participantCount, 1)
+
+  assert.equal((await admin('publish')).status, 200)
+  assert.equal((await admin('redraw')).status, 409, 'a published result stays')
 })

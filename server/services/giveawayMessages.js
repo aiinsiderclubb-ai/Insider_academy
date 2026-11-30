@@ -47,6 +47,7 @@ export function sendEntryWelcome({ chatId, slug, endsAt, chances, shareCode, ref
     '<b>Как увеличить шансы</b>',
     '• Поделитесь страницей розыгрыша — +2',
     '• Каждый друг, который примет участие по вашей ссылке, — +3',
+    '• Подписка на наш Instagram, Threads и YouTube — +1 за каждую (укажите ник на странице розыгрыша)',
     '',
     'Ваша ссылка для друзей:',
     escapeHtml(link),

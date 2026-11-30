@@ -7,6 +7,8 @@ export const SERVER_GIVEAWAYS = {
     // AI Insider, a private channel (invite t.me/+ECZbsUy0bD03NGFk), so it goes by its numeric id.
     // The bot must stay an admin there or getChatMember cannot see subscribers.
     telegramChannel: process.env.TELEGRAM_GIVEAWAY_CHANNEL || '-1002328574332',
+    // +1 chance each, see GIVEAWAY_SOCIALS.
+    socials: ['instagram', 'threads', 'youtube'],
   },
 }
 

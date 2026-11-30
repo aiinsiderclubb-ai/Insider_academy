@@ -612,7 +612,21 @@ CREATE TABLE IF NOT EXISTS giveaway_entries (
   telegram_username TEXT,
   telegram_verified INTEGER DEFAULT 0,
   created_at TEXT NOT NULL,
+  disqualified_at TEXT,
   UNIQUE(giveaway_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS giveaway_social_follows (
+  id TEXT PRIMARY KEY,
+  giveaway_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  network TEXT NOT NULL,
+  handle TEXT NOT NULL,
+  chances INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT,
+  UNIQUE(giveaway_id, user_id, network),
+  UNIQUE(giveaway_id, network, handle)
 );
 
 CREATE TABLE IF NOT EXISTS giveaway_bonus_actions (
@@ -660,6 +674,8 @@ CREATE TABLE IF NOT EXISTS peer_reviews (
   if (giveawayResultCols.length && !giveawayResultCols.includes('selection_ticket')) add('ALTER TABLE giveaway_results ADD COLUMN selection_ticket INTEGER')
   if (giveawayResultCols.length && !giveawayResultCols.includes('total_chances')) add('ALTER TABLE giveaway_results ADD COLUMN total_chances INTEGER')
   if (giveawayResultCols.length && !giveawayResultCols.includes('winner_chances')) add('ALTER TABLE giveaway_results ADD COLUMN winner_chances INTEGER')
+  const giveawayEntryCols = db.prepare('PRAGMA table_info(giveaway_entries)').all().map((c) => c.name)
+  if (giveawayEntryCols.length && !giveawayEntryCols.includes('disqualified_at')) add('ALTER TABLE giveaway_entries ADD COLUMN disqualified_at TEXT')
 }
 
 export function parseJson(raw, fallback) {

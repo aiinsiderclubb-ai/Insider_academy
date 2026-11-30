@@ -11,6 +11,9 @@ import { rateLimitMiddleware } from '../middleware/rateLimit.js'
 import {
   GIVEAWAY_REFERRAL_CHANCES,
   GIVEAWAY_SHARE_CHANCES,
+  GIVEAWAY_SOCIAL_CHANCES,
+  GIVEAWAY_SOCIALS,
+  normalizeSocialHandle,
   totalGiveawayChances,
 } from '../data/giveawayChances.js'
 
@@ -32,9 +35,17 @@ async function getUserEntry(db, giveawayId, userId) {
   )
 }
 
+async function getSocialFollows(db, giveawayId, userId) {
+  return db.all(
+    `SELECT network, handle, chances FROM giveaway_social_follows
+     WHERE giveaway_id = ? AND user_id = ?`,
+    [giveawayId, userId]
+  )
+}
+
 async function getChanceState(db, giveawayId, userId, entered = true) {
   if (!userId || !entered) {
-    return { shared: false, referralCount: 0, bonusChances: 0, chances: 0 }
+    return { shared: false, referralCount: 0, bonusChances: 0, chances: 0, socials: {} }
   }
   const rows = await db.all(
     `SELECT action_type AS actionType, COUNT(*) AS actionCount, COALESCE(SUM(chances), 0) AS chanceCount
@@ -45,10 +56,14 @@ async function getChanceState(db, giveawayId, userId, entered = true) {
   )
   const share = rows.find((row) => row.actionType === 'share')
   const referral = rows.find((row) => row.actionType === 'referral')
+  const follows = await getSocialFollows(db, giveawayId, userId)
   const bonusChances = rows.reduce((sum, row) => sum + Number(row.chanceCount || 0), 0)
+    + follows.reduce((sum, row) => sum + Number(row.chances || 0), 0)
   return {
     shared: Number(share?.actionCount || 0) > 0,
     referralCount: Number(referral?.actionCount || 0),
+    // The handle named for each brand profile followed: { instagram: 'name' }.
+    socials: Object.fromEntries(follows.map((row) => [row.network, row.handle])),
     bonusChances,
     chances: totalGiveawayChances(bonusChances),
   }
@@ -130,6 +145,14 @@ async function buildGiveawayState(db, slug, userId) {
     channelSubscribed,
     ...chanceState,
     telegramChannel: meta.telegramChannel,
+    socialTargets: (meta.socials || [])
+      .filter((network) => GIVEAWAY_SOCIALS[network])
+      .map((network) => ({
+        network,
+        label: GIVEAWAY_SOCIALS[network].label,
+        url: GIVEAWAY_SOCIALS[network].url,
+        chances: GIVEAWAY_SOCIAL_CHANCES,
+      })),
     // What goes into this person's share link; a friend entering with it earns them referral chances.
     shareCode: entry ? (user?.personal_id || `U${userId}`) : null,
     result: publishedResult ? {
@@ -147,6 +170,7 @@ const giveawayRateKey = (req) => `${req.userId || 'guest'}:${req.ip || 'unknown'
 const verifyTelegramLimit = rateLimitMiddleware({ windowMs: 10 * 60_000, max: 10, keyFn: giveawayRateKey })
 const enterLimit = rateLimitMiddleware({ windowMs: 10 * 60_000, max: 5, keyFn: giveawayRateKey })
 const shareLimit = rateLimitMiddleware({ windowMs: 10 * 60_000, max: 5, keyFn: giveawayRateKey })
+const socialLimit = rateLimitMiddleware({ windowMs: 10 * 60_000, max: 15, keyFn: giveawayRateKey })
 
 router.get('/', optionalUser, async (req, res) => {
   const db = getDb()
@@ -315,6 +339,77 @@ router.post('/:slug/share', requireUser, shareLimit, async (req, res) => {
       .then((row) => sendShareCredit({ chatId: row?.telegram_chat_id, slug: req.params.slug, chances: state?.chances ?? 0 }))
       .catch(() => {})
   }
+})
+
+/**
+ * "I follow you on Instagram as @name": +1 chance the first time for each
+ * network. Nothing can confirm a follow, so the handle is what the team checks
+ * on the winner; it can be corrected later without a second chance, and one
+ * handle belongs to one entrant.
+ */
+router.post('/:slug/social', requireUser, socialLimit, async (req, res) => {
+  const meta = getServerGiveaway(req.params.slug)
+  if (!meta || meta.status !== 'active') {
+    return res.status(404).json({ error: 'Giveaway not found or not active' })
+  }
+  if (!isGiveawayOpen(meta)) {
+    return res.status(400).json({ error: 'Giveaway ended', errorRu: 'Розыгрыш завершён' })
+  }
+  const network = String(req.body?.network || '')
+  if (!(meta.socials || []).includes(network) || !GIVEAWAY_SOCIALS[network]) {
+    return res.status(400).json({ error: 'Unknown network', errorRu: 'Эта соцсеть не участвует в розыгрыше' })
+  }
+  const handle = normalizeSocialHandle(req.body?.handle)
+  if (!handle) {
+    return res.status(400).json({ error: 'Invalid handle', errorRu: 'Укажите ваш ник, например @name' })
+  }
+  const db = getDb()
+  const entry = await getUserEntry(db, req.params.slug, req.userId)
+  if (!entry) {
+    return res.status(409).json({ error: 'Enter giveaway first', errorRu: 'Сначала подтвердите участие в розыгрыше' })
+  }
+  const taken = await db.get(
+    `SELECT user_id AS userId FROM giveaway_social_follows
+     WHERE giveaway_id = ? AND network = ? AND handle = ?`,
+    [req.params.slug, network, handle]
+  )
+  if (taken && Number(taken.userId) !== Number(req.userId)) {
+    return res.status(409).json({
+      error: 'Handle already used',
+      errorRu: 'Этот ник уже указал другой участник. Если это ваш аккаунт — напишите нам.',
+    })
+  }
+  const mine = await db.get(
+    'SELECT id, handle FROM giveaway_social_follows WHERE giveaway_id = ? AND user_id = ? AND network = ?',
+    [req.params.slug, req.userId, network]
+  )
+  let recorded = false
+  try {
+    if (mine) {
+      if (mine.handle !== handle) {
+        await db.run('UPDATE giveaway_social_follows SET handle = ?, updated_at = ? WHERE id = ?', [handle, nowIso(), mine.id])
+      }
+    } else {
+      await db.run(
+        `INSERT INTO giveaway_social_follows (id, giveaway_id, user_id, network, handle, chances, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [crypto.randomUUID(), req.params.slug, req.userId, network, handle, GIVEAWAY_SOCIAL_CHANCES, nowIso()]
+      )
+      recorded = true
+    }
+  } catch (err) {
+    // Two requests at once, or the same handle claimed a moment ago.
+    const again = await db.get(
+      'SELECT user_id AS userId FROM giveaway_social_follows WHERE giveaway_id = ? AND network = ? AND (user_id = ? OR handle = ?)',
+      [req.params.slug, network, req.userId, handle]
+    )
+    if (!again) throw err
+    if (Number(again.userId) !== Number(req.userId)) {
+      return res.status(409).json({ error: 'Handle already used', errorRu: 'Этот ник уже указал другой участник.' })
+    }
+  }
+  const state = await buildGiveawayState(db, req.params.slug, req.userId)
+  res.status(recorded ? 201 : 200).json({ ok: true, alreadyRecorded: !recorded, network, handle, ...state })
 })
 
 // A crash while entering would otherwise only reach the server log.

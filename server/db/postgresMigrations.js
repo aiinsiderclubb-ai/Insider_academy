@@ -40,6 +40,7 @@ export async function runPostgresMigrations(pool) {
     'ALTER TABLE giveaway_results ADD COLUMN IF NOT EXISTS selection_ticket INTEGER',
     'ALTER TABLE giveaway_results ADD COLUMN IF NOT EXISTS total_chances INTEGER',
     'ALTER TABLE giveaway_results ADD COLUMN IF NOT EXISTS winner_chances INTEGER',
+    'ALTER TABLE giveaway_entries ADD COLUMN IF NOT EXISTS disqualified_at TEXT',
   ]
 
   const tables = [
@@ -116,6 +117,18 @@ export async function runPostgresMigrations(pool) {
       chances INTEGER NOT NULL,
       created_at TEXT NOT NULL,
       UNIQUE(giveaway_id, action_user_id, action_type)
+    )`,
+    `CREATE TABLE IF NOT EXISTS giveaway_social_follows (
+      id TEXT PRIMARY KEY,
+      giveaway_id TEXT NOT NULL,
+      user_id INTEGER NOT NULL,
+      network TEXT NOT NULL,
+      handle TEXT NOT NULL,
+      chances INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT,
+      UNIQUE(giveaway_id, user_id, network),
+      UNIQUE(giveaway_id, network, handle)
     )`,
     `CREATE TABLE IF NOT EXISTS giveaway_results (
       giveaway_id TEXT PRIMARY KEY,
