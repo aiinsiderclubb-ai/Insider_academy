@@ -10,6 +10,9 @@ import { queueEmail, processEmailQueue } from '../services/emailQueue.js'
 import { mapLogin } from '../services/loginLog.js'
 import { referrerRewardCode } from '../services/rewards.js'
 import { courses as courseCatalog } from '../../src/data/courses.js'
+import { hashSecurityToken } from '../utils/security.js'
+import { syncUserRecords } from '../services/userProfile.js'
+import { sendPasswordResetEmail } from '../services/email.js'
 
 /**
  * The Studio's people tools: who signed in, temporary passwords, hand-written
@@ -99,6 +102,58 @@ router.post('/users/:id/temporary-password', requireAdmin('admin'), async (req, 
   )
   await logAudit({ actorEmail: actor(req), action: 'user.temporary_password', targetType: 'user', targetId: String(user.id), meta: { email: user.email } })
   res.json({ ok: true, email: user.email, password })
+})
+
+/**
+ * Moves an account to another address, for a learner who cannot use the one
+ * they applied or paid with. Access and progress stay on the account; every
+ * session ends, and the new address gets a link to set a password (valid
+ * three days), since an account made on acceptance has none the learner knows.
+ */
+router.post('/users/:id/email', requireAdmin('admin', 'moderator'), async (req, res) => {
+  const db = getDb()
+  const email = String(req.body?.email || '').trim().toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Invalid email', errorRu: 'Проверьте адрес почты' })
+  }
+  const user = await db.get('SELECT id, email, name, locale FROM users WHERE id = ?', [req.params.id])
+  if (!user) return res.status(404).json({ error: 'User not found', errorRu: 'Пользователь не найден' })
+  if (user.email !== email) {
+    const taken = await db.get('SELECT id FROM users WHERE lower(email) = ? AND id != ?', [email, user.id])
+    if (taken) {
+      return res.status(409).json({
+        error: 'Email already in use',
+        errorRu: `Эта почта уже у другого аккаунта (id ${taken.id}). Выдайте доступ ему или удалите лишний аккаунт.`,
+      })
+    }
+    await db.run(
+      `UPDATE users SET email = ?, email_verified = 1, profile_updated_at = ?,
+         token_version = COALESCE(token_version, 0) + 1 WHERE id = ?`,
+      [email, new Date().toISOString(), user.id]
+    )
+    await syncUserRecords(db, user.email, { email })
+  }
+
+  const token = crypto.randomBytes(32).toString('hex')
+  await db.run('UPDATE email_tokens SET used = 1 WHERE email = ? AND type = ? AND used = 0', [email, 'reset'])
+  await db.run('INSERT INTO email_tokens (id, email, token, type, expires_at) VALUES (?, ?, ?, ?, ?)', [
+    `et-${Date.now()}`, email, hashSecurityToken(token), 'reset', new Date(Date.now() + 72 * 3600_000).toISOString(),
+  ])
+  let delivery = 'disabled'
+  if (isEmailEnabled()) {
+    try {
+      await sendPasswordResetEmail(email, token, { name: user.name, locale: user.locale })
+      delivery = 'sent'
+    } catch (err) {
+      console.warn('[admin/users/email] letter failed:', err.message)
+      delivery = 'failed'
+    }
+  }
+  await logAudit({
+    actorEmail: actor(req), action: 'user.email_changed', targetType: 'user', targetId: String(user.id),
+    meta: { from: user.email, to: email, delivery },
+  })
+  res.json({ ok: true, email, previousEmail: user.email, delivery })
 })
 
 /* ----------------------------------- mail ----------------------------------- */
