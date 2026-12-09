@@ -87,3 +87,42 @@ export async function approveAcceleratorApplication(db, applicationRow, { adminN
     telegramHint: null,
   }
 }
+
+/** What the last backfill did, for /api/health/intake: counts only. */
+export const intakeBackfill = { ranAt: null, accepted: 0, alreadyOpen: 0, granted: 0, failed: 0 }
+
+/**
+ * Everyone whose application was accepted gets «Найди своё в AI» (Path Finder),
+ * all lessons open. Acceptance grants it already; this catches the ones it
+ * missed (accepted by hand, before the grant existed, or while it failed).
+ * Idempotent: an account that has the programme is left alone.
+ */
+export async function backfillAcceptedAccess(db) {
+  if (prelaunchServiceGuard()) return intakeBackfill
+  const rows = await db.all("SELECT DISTINCT lower(email) AS email FROM accelerator_applications WHERE status = 'accepted' AND email IS NOT NULL AND email != ''")
+  const result = { ranAt: new Date().toISOString(), accepted: rows.length, alreadyOpen: 0, granted: 0, failed: 0 }
+  for (const { email } of rows) {
+    try {
+      const owned = await db.get(
+        `SELECT p.id FROM purchases p JOIN users u ON u.id = p.user_id
+         WHERE lower(u.email) = ? AND p.course_id = ?`,
+        [email, ACCELERATOR_COURSE_ID]
+      )
+      if (owned) { result.alreadyOpen += 1; continue }
+      const access = await grantCourseAccess({
+        email,
+        courseId: ACCELERATOR_COURSE_ID,
+        courseTitle: ACCELERATOR_COURSE_TITLE,
+        provider: 'application_accept',
+      })
+      if (access?.ok) result.granted += 1
+      else result.failed += 1
+    } catch (err) {
+      console.warn('[intake backfill]', err.message)
+      result.failed += 1
+    }
+  }
+  Object.assign(intakeBackfill, result)
+  console.log('[intake backfill]', JSON.stringify(result))
+  return result
+}

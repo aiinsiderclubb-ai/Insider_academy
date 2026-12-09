@@ -56,6 +56,12 @@ export async function createApp() {
   await seedIfEmpty()
   await seedMarketplaceCatalog(getDb())
   try {
+    const { backfillAcceptedAccess } = await import('./services/applicationAccept.js')
+    await backfillAcceptedAccess(getDb())
+  } catch (err) {
+    console.warn('[startup] intake backfill:', err.message)
+  }
+  try {
     await backfillPersonalIds(getDb())
   } catch (err) {
     console.warn('[startup] personal_id backfill:', err.message)
@@ -206,6 +212,12 @@ export async function createApp() {
   app.get('/api/health/giveaway', async (_req, res) => {
     const { entryAttempts } = await import('./routes/giveaways.js')
     res.json({ attempts: entryAttempts })
+  })
+
+  // Whether every accepted applicant has Path Finder open: counts only, no people.
+  app.get('/api/health/intake', async (_req, res) => {
+    const { intakeBackfill } = await import('./services/applicationAccept.js')
+    res.json(intakeBackfill)
   })
 
   app.get('/api/health/ready', async (_req, res) => {
